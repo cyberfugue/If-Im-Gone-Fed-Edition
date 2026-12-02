@@ -1,0 +1,81 @@
+# Codemagic CI for If I'm Gone — see IOS.md for the one-time setup.
+#
+# Before the first run, set these to match your Codemagic / App Store Connect setup:
+#   - integrations.app_store_connect  → the name of your App Store Connect API key in Codemagic
+#   - BUNDLE_ID                       → must match appId in capacitor.config.ts
+#   - APP_STORE_APPLE_ID              → the numeric "Apple ID" of the app in App Store Connect
+
+workflows:
+  ios-testflight:
+    name: iOS → TestFlight
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    integrations:
+      app_store_connect: Gone App Store Connect key
+    environment:
+      ios_signing:
+        distribution_type: app_store
+        bundle_identifier: com.cyberfugue.ifimgone
+      vars:
+        BUNDLE_ID: com.cyberfugue.ifimgone
+        APP_STORE_APPLE_ID: "0000000000" # replace with the app's numeric Apple ID
+        XCODE_PROJECT: ios/App/App.xcodeproj
+        XCODE_SCHEME: App
+      node: 22
+      xcode: latest
+    # Started by hand from the Codemagic dashboard. To build on every version tag
+    # instead, uncomment:
+    # triggering:
+    #   events:
+    #     - tag
+    #   tag_patterns:
+    #     - pattern: 'v*'
+    scripts:
+      - name: Install dependencies
+        script: npm ci
+      - name: Type-check and build the web app
+        script: npm run build
+      - name: Copy the web app into the iOS project
+        script: npx cap sync ios
+      - name: Apply code signing profiles
+        script: xcode-project use-profiles
+      - name: Build the signed .ipa
+        script: |
+          # Each TestFlight upload needs a higher build number than the last.
+          LATEST=$(app-store-connect get-latest-testflight-build-number "$APP_STORE_APPLE_ID" 2>/dev/null || echo 0)
+          BUILD_NUMBER=$((LATEST + 1))
+          echo "Build number: $BUILD_NUMBER"
+          xcode-project build-ipa \
+            --project "$XCODE_PROJECT" \
+            --scheme "$XCODE_SCHEME" \
+            --archive-xcargs "CURRENT_PROJECT_VERSION=$BUILD_NUMBER"
+    artifacts:
+      - build/ios/ipa/*.ipa
+      - /tmp/xcodebuild_logs/*.log
+    publishing:
+      app_store_connect:
+        auth: integration
+        # Internal testers (people on your App Store Connect team) get the build
+        # without Apple's review. External testers need a quick beta review.
+        submit_to_testflight: true
+        # beta_groups:
+        #   - Family
+
+  web-check:
+    name: Web build check
+    instance_type: linux_x2
+    max_build_duration: 15
+    environment:
+      node: 22
+    triggering:
+      events:
+        - push
+        - pull_request
+      branch_patterns:
+        - pattern: '*'
+          include: true
+    scripts:
+      - name: Install dependencies
+        script: npm ci
+      - name: Type-check and build
+        script: npm run build
